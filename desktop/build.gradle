@@ -1,0 +1,49 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'org.jetbrains.compose'
+}
+
+// Desktop module: reuses :core unchanged (protocol-level); Compose Desktop GUI + headless CLI mode
+version = '1.0.0'
+kotlin { jvmToolchain(17) }
+
+dependencies {
+    implementation project(':core')
+    implementation compose.desktop.linux_x64
+    implementation compose.desktop.windows_x64
+    implementation compose.desktop.macos_x64
+    implementation compose.desktop.macos_arm64
+    implementation compose.material3
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2'
+    implementation 'org.xerial:sqlite-jdbc:3.53.4.0'
+}
+
+compose.desktop {
+    application {
+        mainClass = 'io.localsync.desktop.MainKt'
+    }
+}
+
+// Runnable fat jar (JDK/JRE 17+): desktop/build/fat/localsync-desktop-1.0.0.jar
+tasks.register('fatJar', Jar) {
+    group = 'build'
+    archiveBaseName = 'localsync-desktop'
+    archiveVersion = project.version
+    archiveClassifier = ''
+    destinationDirectory = layout.buildDirectory.dir('fat')
+    zip64 = true
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes 'Main-Class': 'io.localsync.desktop.MainKt',
+                'Implementation-Title': 'LocalSync desktop',
+                'Implementation-Version': project.version,
+                'Enable-Native-Access': 'ALL-UNNAMED'
+    }
+    dependsOn configurations.runtimeClasspath, tasks.named('jar')
+    from(sourceSets.main.output)
+    from({ configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }) {
+        exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/*.EC', 'META-INF/INDEX.LIST', 'module-info.class',
+                'META-INF/versions/*/module-info.class'
+    }
+}

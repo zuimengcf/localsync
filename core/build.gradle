@@ -1,0 +1,24 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'java-library'
+}
+kotlin { jvmToolchain(17) }
+dependencies {
+    api 'com.google.code.gson:gson:2.13.2'
+    testImplementation 'junit:junit:4.13.2'
+}
+def testTmpDir = layout.buildDirectory.dir('tmp/junit')
+test {
+    maxHeapSize = '1g'
+    testLogging { events 'failed'; exceptionFormat 'full' }
+    doFirst {
+        def d = testTmpDir.get().asFile
+        d.deleteDir()
+        d.mkdirs()
+        systemProperty 'java.io.tmpdir', d.absolutePath
+        jvmArgs "-Djava.io.tmpdir=${d.absolutePath}"
+    }
+    doLast {
+        testTmpDir.get().asFile.deleteDir()
+    }
+}

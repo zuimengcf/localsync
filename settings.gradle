@@ -1,0 +1,8 @@
+pluginManagement {
+    repositories { google(); maven { url 'https://mirrors.cloud.tencent.com/nexus/repository/maven-public/' }; gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositories { google(); maven { url 'https://mirrors.cloud.tencent.com/nexus/repository/maven-public/' } }
+}
+rootProject.name = "localsync"
+include ":core", ":android", ":app", ":desktop"
