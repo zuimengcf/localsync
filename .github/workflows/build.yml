@@ -138,11 +138,18 @@ jobs:
         with:
           name: localsync-desktop-jar
           path: dist
-      - name: Rename artifacts
+      - name: Collect artifacts
         run: |
-          cd dist
-          mv app-release.apk "LocalSync-${GITHUB_REF_NAME#v}.apk"
-          mv localsync-desktop-*.jar "localsync-desktop-${GITHUB_REF_NAME#v}.jar"
+          ls -Rla dist
+          ver="${GITHUB_REF_NAME#v}"
+          mkdir -p out
+          apk=$(find dist -type f -name '*.apk' | head -1)
+          jar=$(find dist -type f -name 'localsync-desktop-*.jar' | head -1)
+          if [ -z "$apk" ]; then echo 'no apk found in dist'; exit 1; fi
+          if [ -z "$jar" ]; then echo 'no desktop jar found in dist'; exit 1; fi
+          cp "$apk" "out/LocalSync-$ver.apk"
+          cp "$jar" "out/localsync-desktop-$ver.jar"
+          cd out
           sha256sum * > SHA256SUMS.txt
           ls -l
       - name: Publish release
@@ -152,4 +159,4 @@ jobs:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
           files: |
-            dist/*
+            out/*
