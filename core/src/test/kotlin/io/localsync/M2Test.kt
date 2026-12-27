@@ -154,6 +154,21 @@ class M2Test {
         fun reset() { peak.set(0); inflight.set(0) }
     }
 
+    /**
+     * Timing-sensitive assertions are repeated and the best (fastest) run is used, so a busy
+     * CI machine cannot turn a real speed-up into a flaky failure.
+     */
+    private fun <T> bestOf(reps: Int, msOf: (T) -> Long, run: () -> T): T {
+        var best = run()
+        var bestMs = msOf(best)
+        repeat(reps - 1) {
+            val r = run()
+            val ms = msOf(r)
+            if (ms < bestMs) { best = r; bestMs = ms }
+        }
+        return best
+    }
+
     private fun timePull(window: Int, data: ByteArray): Pair<Long, Int> {
         val net = Net()
         val a = TestDevice("a", clock, net); val b = TestDevice("b", clock, net)
@@ -171,8 +186,8 @@ class M2Test {
     @Test
     fun blockWindowBeatsSerialUnder100msRtt() {
         val data = bytes(4 * 1024 * 1024)
-        val (serial, p1) = timePull(1, data)
-        val (windowed, p4) = timePull(4, data)
+        val (serial, p1) = bestOf(3, { it.first }) { timePull(1, data) }
+        val (windowed, p4) = bestOf(3, { it.first }) { timePull(4, data) }
         assertEquals(1, p1)
         assertTrue("peak $p4", p4 in 4..16)
         println("BENCH block pull 4MiB @100ms RTT: window1=${serial}ms window4(AIMD)=${windowed}ms peak=$p4")
@@ -207,8 +222,8 @@ class M2Test {
                 return ms
             } finally { a.stop(); b.stop(); (tr as? PooledTransport)?.close() }
         }
-        val serial = run(1, false)
-        val windowed = run(4, true)
+        val serial = bestOf(3, { it }) { run(1, false) }
+        val windowed = bestOf(3, { it }) { run(4, true) }
         println("BENCH real socket 4MiB @100ms RTT: window1+noPool=${serial}ms window4+pool=${windowed}ms")
         assertTrue("serial ${serial}ms vs window ${windowed}ms", serial * 2 >= windowed * 3)
     }
@@ -231,8 +246,8 @@ class M2Test {
     @Test
     fun quickSendWindowBeatsSerialAndOldReceiverStaysSerial() {
         val f = File(TempDirs.dir("qs"), "v.bin").apply { writeBytes(bytes(8 * 1024 * 1024, 5)) }
-        val (serial, p1) = timeSend(1, 8, f)
-        val (windowed, p4) = timeSend(4, 8, f)
+        val (serial, p1) = bestOf(3, { it.first }) { timeSend(1, 8, f) }
+        val (windowed, p4) = bestOf(3, { it.first }) { timeSend(4, 8, f) }
         assertEquals(1, p1); assertEquals(4, p4)
         println("BENCH quick send 8MiB @100ms RTT: window1=${serial}ms window4=${windowed}ms")
         assertTrue("serial ${serial}ms vs window ${windowed}ms", serial >= 2 * windowed)
