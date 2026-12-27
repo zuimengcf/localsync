@@ -62,12 +62,12 @@ object AvatarStore {
         return if (s == size) crop else Bitmap.createScaledBitmap(crop, size, size, true).also { if (it != crop) crop.recycle() }
     }
 
-    fun fetchPeer(ctx: Context, deviceId: String, baseUrl: String, token: String) {
+    fun fetchPeer(ctx: Context, deviceId: String, baseUrl: String, token: String, avatarPath: String = "/localsync/avatar") {
         val id = token.removePrefix(PREFIX_IMG)
         if (id.isEmpty() || !id.matches(Regex("[0-9a-f]+"))) return
         val target = File(cacheDir(ctx), "$deviceId.png")
         try {
-            val conn = java.net.URL("$baseUrl/localsync/avatar").openConnection() as java.net.HttpURLConnection
+            val conn = java.net.URL("$baseUrl$avatarPath").openConnection() as java.net.HttpURLConnection
             conn.requestMethod = "POST"
             conn.connectTimeout = 5000
             conn.readTimeout = 5000

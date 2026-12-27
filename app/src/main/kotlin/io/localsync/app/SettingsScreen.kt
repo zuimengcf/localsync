@@ -177,6 +177,16 @@ fun SettingsPage(act: MainActivity, hub: Hub, openSync: () -> Unit) {
                     }
                 }
             }
+            // ---- root bottom: prominent exit entry ----
+            item {
+                StyleCard(cardStyle, Modifier.fillMaxWidth()) {
+                    ListItem(
+                        headlineContent = { Text(stringResource(R.string.stop_and_exit), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text(stringResource(R.string.stop_and_exit_desc), color = MaterialTheme.colorScheme.outline) },
+                        leadingContent = { Icon(LsIcons.Exit, null, tint = MaterialTheme.colorScheme.error) },
+                        modifier = Modifier.clickable { act.stopService() })
+                }
+            }
         } else {
             // ---- subpage: back row + the selected group ----
             item {

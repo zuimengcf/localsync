@@ -563,6 +563,7 @@
     <string name="all_files_missing">غير ممنوح: مزامنة المجلدات غير متاحة؛ تُحفظ ملفات الإرسال السريع في مجلد التطبيق</string>
     <string name="version_line">الإصدار %1$s · المنفذ %2$d (TCP+UDP)</string>
     <string name="stop_and_exit">إيقاف الخدمة والخروج</string>
+    <string name="stop_and_exit_desc">هل تريد إيقاف الخدمة والخروج من التطبيق؟</string>
     <string name="stop_and_exit_short">خروج</string>
     <string name="action_pause">إيقاف مؤقت</string>
     <string name="action_resume">استئناف</string>

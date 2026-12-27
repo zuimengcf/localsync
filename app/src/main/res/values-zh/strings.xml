@@ -561,6 +561,7 @@
     <string name="all_files_missing">未授予，文件夹同步不可用；快传文件会存到应用目录</string>
     <string name="version_line">版本 %1$s · 端口 %2$d（TCP+UDP）</string>
     <string name="stop_and_exit">停止服务并退出</string>
+    <string name="stop_and_exit_desc">停止同步服务并完全退出应用</string>
     <string name="stop_and_exit_short">退出</string>
     <string name="action_pause">暂停</string>
     <string name="action_resume">继续</string>

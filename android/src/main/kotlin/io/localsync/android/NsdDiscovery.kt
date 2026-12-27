@@ -15,13 +15,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 class NsdDiscovery(
     context: Context,
     private var deviceId: String = "",
-    private val serviceType: String = "_localsync._tcp.",
+    appLabel: String = "localsync",
     private val logger: (String, Throwable?) -> Unit = { _, _ -> }
 ) : DiscoverySource {
+    private val serviceLabel: String = appLabel
+    private val serviceType: String = "_$appLabel._tcp."
     private var self: Announcement? = null
     private var onFound: ((DiscoveredDevice) -> Unit)? = null
-
-    private val extraTypes: Map<String, String> = mapOf("_localsend._tcp." to "localsend")
+    // LocalSend compatibility belongs to the default localsync namespace only.
+    private val extraTypes: Map<String, String> = if (serviceLabel == "localsync") mapOf("_localsend._tcp." to "localsend") else emptyMap()
 
     override fun start(self: Announcement, onFound: (DiscoveredDevice) -> Unit) {
         this.self = self
@@ -86,7 +88,7 @@ class NsdDiscovery(
     @Synchronized
     private fun discover(type: String) {
         if (discListeners.containsKey(type)) return
-        val appLabel = if (type == serviceType) "localsync" else extraTypes[type] ?: "localsync"
+        val appLabel = if (type == serviceType) serviceLabel else extraTypes[type] ?: serviceLabel
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
             override fun onDiscoveryStopped(serviceType: String) = Unit

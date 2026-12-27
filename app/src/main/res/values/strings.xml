@@ -574,6 +574,7 @@
     <string name="all_files_missing">Not granted: folder sync is unavailable; quick-send files go to the app folder</string>
     <string name="version_line">Version %1$s · port %2$d (TCP+UDP)</string>
     <string name="stop_and_exit">Stop service and exit</string>
+    <string name="stop_and_exit_desc">Should the service stop and the app exit?</string>
     <string name="stop_and_exit_short">Exit</string>
     <string name="action_pause">Pause</string>
     <string name="action_resume">Resume</string>

@@ -11,6 +11,7 @@ import io.localsync.crypto.PendingPairing
 import io.localsync.discovery.DiscoveredDevice
 import io.localsync.discovery.MulticastDiscovery
 import io.localsync.discovery.SubnetScanner
+import io.localsync.net.KernelProfile
 import io.localsync.files.FolderCollection
 import io.localsync.files.FolderSpec
 import io.localsync.net.PeerAddr
@@ -40,13 +41,15 @@ class Hub(private val ctx: Context) {
     private val legacyInstall = !prefs.contains("onboarded") &&
             (prefs.all.keys.any { it != "settingsMigrated" } || settings.values.value.keys.any { it != SettingsRegistry.language.key } ||
                     ctx.getDatabasePath("localsync.db").exists())
-    private val syncStore = SqliteSyncStore(ctx)
-    val keys = io.localsync.android.KeystoreKeyProvider(syncStore, logger = { m, e -> Log.w(TAG, m, e) })
+    val profile: KernelProfile = KernelProfile.LOCALSYNC
+    private val syncStore = SqliteSyncStore(ctx, profile.dbName)
+    val keys = io.localsync.android.KeystoreKeyProvider(syncStore, alias = profile.keyAlias, logger = { m, e -> Log.w(TAG, m, e) })
     val node: LocalSyncNode = LocalSyncNode(
         syncStore,
         settings[SettingsRegistry.deviceName].ifEmpty { Build.MODEL ?: "Android" },
         logger = { m, e -> Log.w(TAG, m, e) },
-        keyProvider = keys
+        keyProvider = keys,
+        profile = profile
     )
     private val sched = Executors.newSingleThreadScheduledExecutor { Thread(it, "localsync-sched").apply { isDaemon = true } }
     private val scanIo = java.util.concurrent.Executors.newCachedThreadPool { r ->
@@ -292,10 +295,10 @@ class Hub(private val ctx: Context) {
         val base = settings[SettingsRegistry.mediaPort]
         val candidates = LinkedHashSet<Int>()
         candidates += base
-        MEDIA_FALLBACK_PORTS.forEach { p -> if (p != base) candidates += p }
+        profile.mediaPorts.forEach { p -> if (p != base) candidates += p }
         val rnd = java.util.Random()
         var tries = 0
-        while (candidates.size < 8 + MEDIA_FALLBACK_PORTS.size && tries++ < 200) {
+        while (candidates.size < 8 + profile.mediaPorts.size && tries++ < 200) {
             candidates += 40000 + rnd.nextInt(25000)
         }
         var ok = false
@@ -693,8 +696,12 @@ class Hub(private val ctx: Context) {
             var lastException: Exception? = null
             for (i in 0 until PORT_RETRIES) {
                 try {
-                    node.start(basePort + i, listOf(NsdDiscovery(ctx), MulticastDiscovery(),
-                        SubnetScanner(httpsProbe = { base -> node.localSendSender?.fetchInfo(base) })))
+                    node.start(basePort + i, listOf(
+                        NsdDiscovery(ctx, appLabel = profile.serviceLabel),
+                        MulticastDiscovery(port = profile.multicastPort),
+                        *(if (profile.localSendCompat)
+                            arrayOf(SubnetScanner(httpsProbe = { base -> node.localSendSender?.fetchInfo(base) }))
+                        else emptyArray())))
                     bound = true
                     break
                 } catch (e: Exception) {
@@ -705,7 +712,7 @@ class Hub(private val ctx: Context) {
                 }
             }
             if (!bound) throw lastException ?: RuntimeException("bind failed")
-            node.rpcServer.plainRoute("/localsync/avatar") { body ->
+            node.rpcServer.plainRoute(node.paths.avatar) { body ->
                 val token = String(body, Charsets.UTF_8).trim()
                 AvatarStore.serveBytes(ctx, token) ?: ByteArray(0)
             }
@@ -735,12 +742,35 @@ class Hub(private val ctx: Context) {
         sched.execute { watchFolders() }
         sched.scheduleWithFixedDelay({ runCatching { if (!asleep) reprobeKnown() } }, 3, 120, TimeUnit.SECONDS)
         sched.scheduleWithFixedDelay({ runCatching { node.collectGarbage() } }, 1, 24, TimeUnit.HOURS)
+        sched.scheduleWithFixedDelay({ runCatching { mediaWatchdog() } }, 20, 30, TimeUnit.SECONDS)
+        sched.scheduleWithFixedDelay({ runCatching { sweepFolderTemps() } }, 1, 10, TimeUnit.MINUTES)
         idleSchedule()
         sched.execute { watchNetwork() }
         refreshDiscovery()
         if (settings[SettingsRegistry.mediaEnabled]) sched.execute { runCatching { startMedia() } }
     }
 
+
+    /**
+     * Restarts the media server if it claims to be running but does not answer on loopback.
+     * Covers the "running but frozen" state users reported.
+     */
+    private fun mediaWatchdog() {
+        if (!media.isRunning) return
+        if (media.selfCheck()) return
+        Log.w(TAG, "media server frozen (no loopback answer), restarting")
+        runCatching { stopMedia(silent = true) }
+        runCatching { startMedia() }
+        addLog(S(R.string.log_media_started, media.port))
+        refreshMediaState()
+    }
+
+    /** Cleans orphaned .lstmp-* temp files left behind by interrupted transfers. */
+    private fun sweepFolderTemps() {
+        var n = 0
+        runCatching { node.folders().values.forEach { n += it.sweepTemps() } }
+        if (n > 0) Log.i(TAG, "swept $n orphan temp files")
+    }
 
     private var netCallback: android.net.ConnectivityManager.NetworkCallback? = null
     private var netDebounce: java.util.concurrent.ScheduledFuture<*>? = null
@@ -1155,8 +1185,8 @@ class Hub(private val ctx: Context) {
                             runCatching { java.net.URL(it).port }.getOrNull()?.let { p -> cands += p }
                         }
                         cands += d.port
-                        cands += Hub.PORT
-                        for (i in 0..4) cands += Hub.PORT + i
+                        cands += profile.basePort
+                        for (i in 0..4) cands += profile.basePort + i
                         for (p in cands.filter { it > 0 }.distinct()) {
                             val url = "http://$host:$p"
                             val ok = runCatching {
@@ -1225,7 +1255,7 @@ class Hub(private val ctx: Context) {
             add(baseUrl)
             if (baseUrl.startsWith("http://", true)) add("https://" + baseUrl.substring(7)) else add(baseUrl)
             runCatching { java.net.URL(baseUrl) }.getOrNull()?.let { u ->
-                if (u.port <= 0 || u.port == Hub.PORT) {
+                if (u.port <= 0 || u.port == profile.basePort) {
                     val hostPort = u.host + ":53317"
                     add("http://$hostPort")
                     add("https://$hostPort")
@@ -1729,7 +1759,7 @@ class Hub(private val ctx: Context) {
         if (d == null || !avatar.startsWith(AvatarStore.PREFIX_IMG)) return
         if (AvatarStore.peerCache(ctx, deviceId)?.isFile == true) return
         lane(deviceId).execute {
-            AvatarStore.fetchPeer(ctx, deviceId, d.baseUrl, avatar)
+            AvatarStore.fetchPeer(ctx, deviceId, d.baseUrl, avatar, node.paths.avatar)
             sched.execute { changed() }
         }
     }
@@ -1798,8 +1828,13 @@ class Hub(private val ctx: Context) {
 
     fun localAddress(): String {
         val ip = runCatching {
-            NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
-                .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address }?.hostAddress
+            val ifaces = NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
+            // Prefer LAN interfaces: skip VPN/tun and cellular that peers cannot reach.
+            val lan = ifaces.filter { n -> n.name.startsWith("wlan") || n.name.startsWith("eth") || n.name.startsWith("ap") }
+            val pick = (lan + ifaces).flatMap { it.inetAddresses.toList() }
+                .filterIsInstance<Inet4Address>()
+                .firstOrNull { it.isSiteLocalAddress }
+            pick?.hostAddress
         }.getOrNull() ?: "?"
         return "$ip:${node.port}"
     }

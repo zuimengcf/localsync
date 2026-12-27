@@ -132,8 +132,27 @@ fun AppScreen(act: MainActivity) {
         UiState.toast.value?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); UiState.toast.value = null }
     }
 
+    var topMenu by remember { mutableStateOf(false) }
     Scaffold(
-        topBar = { TopAppBar(title = { Text(stringResource(Tab.entries[tab].label)) }) },
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(Tab.entries[tab].label)) },
+                actions = {
+                    if (tab == Tab.RECEIVE.ordinal) {
+                        Box {
+                            IconButton(onClick = { topMenu = true }) {
+                                Icon(LsIcons.More, stringResource(R.string.action_more))
+                            }
+                            DropdownMenu(expanded = topMenu, onDismissRequest = { topMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.stop_and_exit_short), color = MaterialTheme.colorScheme.error) },
+                                    onClick = { topMenu = false; act.stopService() })
+                            }
+                        }
+                    }
+                }
+            )
+        },
         bottomBar = {
             NavigationBar {
                 Tab.entries.forEachIndexed { i, t ->
@@ -246,6 +265,8 @@ private fun ScannedDialog(hub: Hub, link: Qr.Link, close: () -> Unit) {
 private fun ReceivePage(act: MainActivity, hub: Hub) {
     val tick by hub.tick.collectAsState()
     LaunchedEffect(tick) { }
+    val values by LocalSyncApp.settings.values.collectAsState()
+    val cardStyle = cardStyleOf(values[SettingsRegistry.cardStyle.key] ?: SettingsRegistry.cardStyle.default)
     val receivingLive by hub.receiving.collectAsState()
     val info = hub.node.info()
     val received by hub.received.collectAsState()
@@ -285,7 +306,7 @@ private fun ReceivePage(act: MainActivity, hub: Hub) {
             Spacer(Modifier.height(16.dp))
             val up = hub.node.port > 0
             val starting = UiState.startingService.value
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            StyleCard(cardStyle, Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     StatusBadge(when {
                         up -> Status.SUCCESS
@@ -321,7 +342,7 @@ private fun ReceivePage(act: MainActivity, hub: Hub) {
                 receivingLive.values.forEach { rn ->
                     LiveTransferCard(title = stringResource(R.string.live_receiving_title, rn.sender),
                         files = rn.files, done = rn.done, bytes = rn.bytes, totalBytes = rn.totalBytes,
-                        speedBps = rn.speedBps)
+                        speedBps = rn.speedBps, cardStyle = cardStyle)
                     Spacer(Modifier.height(8.dp))
                 }
             }
@@ -334,7 +355,7 @@ private fun ReceivePage(act: MainActivity, hub: Hub) {
         if (!loaded) item { SkeletonList(3, Modifier.padding(top = 8.dp)) }
         if (incoming.isNotEmpty()) {
             item { SectionTitle(stringResource(R.string.sec_recent_messages), Modifier.fillMaxWidth()) }
-            items(incoming, key = { "m" + it.id }) { m -> Box(itemMotion().appear()) { MessageCard(act, hub, m) } }
+            items(incoming, key = { "m" + it.id }) { m -> Box(itemMotion().appear()) { MessageCard(act, hub, m, cardStyle) } }
         }
         if (received.isNotEmpty()) {
             item { SectionTitle(stringResource(R.string.sec_received_files), Modifier.fillMaxWidth()) }
@@ -343,7 +364,7 @@ private fun ReceivePage(act: MainActivity, hub: Hub) {
             for ((key, rows) in groups) {
                 item(key = "g$key") {
                     val files = rows.map { File(it.path) }
-                    Card(itemMotion().appear().fillMaxWidth().padding(vertical = 4.dp)) {
+                    StyleCard(cardStyle, itemMotion().appear().fillMaxWidth().padding(vertical = 4.dp)) {
                         Column(Modifier.padding(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (rows.any { !it.read }) { StatusBadge(Status.UNREAD); Spacer(Modifier.width(6.dp)) }
@@ -487,10 +508,10 @@ private fun QrImage(text: String, modifier: Modifier) {
 private val URL_RE = Regex("(https?://[^\\s]+|www\\.[^\\s]+)", RegexOption.IGNORE_CASE)
 
 @Composable
-private fun MessageCard(act: MainActivity, hub: Hub, m: ChatMessage) {
+private fun MessageCard(act: MainActivity, hub: Hub, m: ChatMessage, cardStyle: CardStyle) {
     var expanded by remember { mutableStateOf(false) }
     val url = remember(m.content) { URL_RE.find(m.content)?.value }
-    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { expanded = !expanded }) {
+    StyleCard(cardStyle, Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { expanded = !expanded }) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(LsIcons.Message, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
@@ -527,6 +548,8 @@ private fun MessageCard(act: MainActivity, hub: Hub, m: ChatMessage) {
 private fun SendPage(act: MainActivity, hub: Hub) {
     val tick by hub.tick.collectAsState()
     LaunchedEffect(tick) { }
+    val values by LocalSyncApp.settings.values.collectAsState()
+    val cardStyle = cardStyleOf(values[SettingsRegistry.cardStyle.key] ?: SettingsRegistry.cardStyle.default)
     val sendingLive by hub.sendingLive.collectAsState()
     var showManual by remember { mutableStateOf(false) }
     var showAllHistory by rememberSaveable { mutableStateOf(false) }
@@ -566,7 +589,7 @@ private fun SendPage(act: MainActivity, hub: Hub) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { SectionTitle(stringResource(R.string.sec_pick)) }
         if (UiState.clipImage.value) item {
-            Card(itemMotion().appear().fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+            StyleCard(cardStyle, itemMotion().appear().fillMaxWidth()) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.paste_copied_image), modifier = Modifier.weight(1f))
                     IconButton(onClick = { act.paste() }) { Icon(LsIcons.Paste, stringResource(R.string.action_paste)) }
@@ -575,7 +598,7 @@ private fun SendPage(act: MainActivity, hub: Hub) {
             }
         }
         item {
-            Card(Modifier.fillMaxWidth()) {
+            StyleCard(cardStyle, Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     if (sel.isEmpty()) {
                         if (UiState.preparing.value) Box(Modifier.fillMaxWidth().height(18.dp).clip(RoundedCornerShape(4.dp)).shimmer())
@@ -626,9 +649,9 @@ private fun SendPage(act: MainActivity, hub: Hub) {
         items(sendingEntries, key = { "s" + it.key }) { (_, sn) ->
             LiveTransferCard(title = stringResource(R.string.live_sending_title, sn.peer),
                 files = sn.files, done = sn.done, bytes = sn.bytes, totalBytes = sn.totalBytes,
-                speedBps = sn.speedBps)
+                speedBps = sn.speedBps, cardStyle = cardStyle)
         }
-        items(taskRows, key = { "a" + it.id }) { t -> Box(itemMotion().appear()) { TaskRow(hub, t) } }
+        items(taskRows, key = { "a" + it.id }) { t -> Box(itemMotion().appear()) { TaskRow(hub, t, cardStyle) } }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionTitle(stringResource(R.string.sec_nearby), Modifier.weight(1f))
@@ -645,7 +668,7 @@ private fun SendPage(act: MainActivity, hub: Hub) {
         net?.let { n -> item { Text(stringResource(R.string.current_network, n.describe()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline) } }
         if (devices.isEmpty()) item {
             val scanningState = hub.scanning.collectAsState().value
-            Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            StyleCard(cardStyle, Modifier.fillMaxWidth()) {
                 when {
                     hub.startedAt == 0L || scanningState == true -> SkeletonList(2, Modifier.padding(16.dp))
                     scanningState == false -> Text(stringResource(R.string.scan_timeout),
@@ -668,6 +691,7 @@ private fun SendPage(act: MainActivity, hub: Hub) {
                 DeviceCard(d, hub.isPaired(d.deviceId), saved = hub.isKnown(d.deviceId), offline = d.via == "saved",
                     selected = if (multi) d.deviceId in picked else null,
                     trusted = hub.isTrusted(d.deviceId),
+                    cardStyle = cardStyle,
                     onTrustChange = if (hub.isPaired(d.deviceId)) ({ v -> hub.setTrusted(d.deviceId, v) }) else null) {
                     if (multi) { if (d.deviceId in picked) picked.remove(d.deviceId) else picked.add(d.deviceId) }
                     else dispatch(listOf(d))
@@ -683,7 +707,7 @@ private fun SendPage(act: MainActivity, hub: Hub) {
                     TextButton(onClick = { hub.queue.clearHistory() }) { Text(stringResource(R.string.action_clean)) }
                 }
             }
-            items(history, key = { "h" + it.id }) { t -> Box(itemMotion()) { FinishedTransferRow(act, hub, t) } }
+            items(history, key = { "h" + it.id }) { t -> Box(itemMotion()) { FinishedTransferRow(act, hub, t, cardStyle) } }
             if (allHistory.size > 5) {
                 item(key = "hist-more") {
                     TextButton(
@@ -732,10 +756,10 @@ private fun taskStatus(t: TransferTask): Status = when (t.state) {
 @Composable
 fun LiveTransferCard(
     title: String, files: Int, done: Int, bytes: Long, totalBytes: Long,
-    speedBps: Double = 0.0
+    speedBps: Double = 0.0, cardStyle: CardStyle = CardStyle.OUTLINED
 ) {
     val p = if (totalBytes > 0) bytes.toFloat() / totalBytes else 0f
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+    StyleCard(cardStyle, Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(LsIcons.Sync, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
@@ -786,14 +810,14 @@ private fun taskStateText(t: TransferTask, p: Float, live: Pair<Long, Long>?): S
 }
 
 @Composable
-private fun FinishedTransferRow(act: MainActivity, hub: Hub, t: TransferTask) {
+private fun FinishedTransferRow(act: MainActivity, hub: Hub, t: TransferTask, cardStyle: CardStyle) {
     val files = t.files
     val status = taskStatus(t)
     val title = if (t.kind == "text")
         stringResource(R.string.task_text_to, t.peerName, t.text)
     else
         pluralStringResource(R.plurals.task_files_to, t.fileCount, t.peerName, t.fileCount)
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    StyleCard(cardStyle, Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StatusBadge(status, Modifier.pop(t.id), 20.dp)
@@ -844,13 +868,13 @@ private fun FinishedTransferRow(act: MainActivity, hub: Hub, t: TransferTask) {
 }
 
 @Composable
-private fun TaskRow(hub: Hub, t: TransferTask) {
+private fun TaskRow(hub: Hub, t: TransferTask, cardStyle: CardStyle) {
     if (t.state == "transferring") {
         val tick by hub.tick.collectAsState()
         LaunchedEffect(tick) { }
     }
     val st = hub.queue.stats[t.id]
-    if (t.state == "transferring" && st != null) return TransferPanel(hub, t, st)
+    if (t.state == "transferring" && st != null) return TransferPanel(hub, t, st, cardStyle)
     val live = hub.queue.live[t.id]
     val p = live?.let { (s, tot) -> if (tot > 0) s.toFloat() / tot else 0f } ?: t.progress
     val status = taskStatus(t)
@@ -881,11 +905,11 @@ private fun TaskRow(hub: Hub, t: TransferTask) {
 }
 
 @Composable
-private fun TransferPanel(@Suppress("UNUSED_PARAMETER") hub: Hub, t: TransferTask, st: TransferStats) {
+private fun TransferPanel(@Suppress("UNUSED_PARAMETER") hub: Hub, t: TransferTask, st: TransferStats, cardStyle: CardStyle) {
     var collapsed by rememberSaveable(t.id) { mutableStateOf(false) }
     val p = if (st.totalBytes > 0) st.sentBytes.toFloat() / st.totalBytes else 0f
     val rate = if (st.rateBps > 0) Fmt.rate(st.rateBps) else stringResource(R.string.measuring)
-    Card(Modifier.fillMaxWidth().clickable { collapsed = !collapsed }) {
+    StyleCard(cardStyle, Modifier.fillMaxWidth().clickable { collapsed = !collapsed }) {
         if (collapsed) {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 StatusBadge(Status.PROGRESS)
@@ -896,7 +920,7 @@ private fun TransferPanel(@Suppress("UNUSED_PARAMETER") hub: Hub, t: TransferTas
                 AnimatedPercent(p, color = MaterialTheme.colorScheme.primary)
             }
             LiveProgress(p, Modifier.fillMaxWidth(), statusColors().progress)
-            return@Card
+            return@StyleCard
         }
         Column(Modifier.padding(16.dp)) {
             Text(stringResource(R.string.notif_sending_to, t.peerName), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
@@ -939,10 +963,9 @@ private fun TransferPanel(@Suppress("UNUSED_PARAMETER") hub: Hub, t: TransferTas
 private fun DeviceCard(d: DiscoveredDevice, paired: Boolean, saved: Boolean = false, offline: Boolean = false,
                        selected: Boolean? = null,
                        trusted: Boolean = false, onTrustChange: ((Boolean) -> Unit)? = null,
+                       cardStyle: CardStyle = CardStyle.OUTLINED,
                        onClick: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = if (selected == true) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    StyleCard(cardStyle, Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selected != null) { Checkbox(selected, { onClick() }); Spacer(Modifier.width(4.dp)) }
             DeviceAvatar(d, paired = paired, online = !offline)
