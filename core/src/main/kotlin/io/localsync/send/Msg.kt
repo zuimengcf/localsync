@@ -1,4 +1,5 @@
 package io.localsync.send
+import io.localsync.net.KernelPaths
 
 import io.localsync.net.PeerAddr
 import io.localsync.net.RpcClient
@@ -45,19 +46,20 @@ object MsgPaths {
 class MsgReceiver(
     private val onMessage: (IncomingMessage) -> Unit,
     private val seenBefore: (peer: String, msgId: String) -> Boolean = { _, _ -> false },
-    private val now: () -> Long = System::currentTimeMillis
+    private val now: () -> Long = System::currentTimeMillis,
+    private val paths: KernelPaths = KernelPaths.DEFAULT
 ) {
     private val seen = object : LinkedHashMap<String, Boolean>(MsgPaths.DEDUP, 0.75f, false) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?) = size > MsgPaths.DEDUP
     }
 
     fun install(rpc: RpcServer) {
-        rpc.secureRoute(MsgPaths.MSG, maxBody = MsgPaths.MAX_MSG_BODY) { ctx, body ->
+        rpc.secureRoute(paths.msg, maxBody = MsgPaths.MAX_MSG_BODY) { ctx, body ->
             val m = wireGson.fromJson(String(body, Charsets.UTF_8), MsgReq::class.java) ?: throw RpcException(400, "empty")
             val n = accept(ctx.peerId, m)
             json(MsgResp(true, n, dup = n == 0, deliveredAt = now()))
         }
-        rpc.secureRoute(MsgPaths.BATCH, maxBody = MsgPaths.MAX_BATCH_BODY) { ctx, body ->
+        rpc.secureRoute(paths.batch, maxBody = MsgPaths.MAX_BATCH_BODY) { ctx, body ->
             val list = wireGson.fromJson(String(body, Charsets.UTF_8), Array<MsgReq>::class.java)?.toList().orEmpty()
             if (list.size > MsgPaths.MAX_BATCH) throw RpcException(413, "too many messages")
             list.forEach { validate(it) }
@@ -84,14 +86,15 @@ class MsgReceiver(
     private fun json(o: Any) = wireGson.toJson(o).toByteArray(Charsets.UTF_8)
 }
 
-class MsgSender(private val rpc: RpcClient, private val myName: () -> String, private val now: () -> Long) {
+class MsgSender(private val rpc: RpcClient, private val myName: () -> String, private val now: () -> Long,
+    private val paths: KernelPaths = KernelPaths.DEFAULT) {
     fun send(peer: PeerAddr, text: String, type: String = "text", msgId: String = UUID.randomUUID().toString()): MsgResp {
         val req = MsgReq(msgId, type, text, myName(), now())
-        return wireGson.fromJson(String(rpc.call(peer, MsgPaths.MSG, wireGson.toJson(req).toByteArray()), Charsets.UTF_8), MsgResp::class.java)
+        return wireGson.fromJson(String(rpc.call(peer, paths.msg, wireGson.toJson(req).toByteArray()), Charsets.UTF_8), MsgResp::class.java)
     }
 
     fun sendBatch(peer: PeerAddr, texts: List<String>, msgIds: List<String>? = null): MsgResp {
         val list = texts.mapIndexed { i, t -> MsgReq(msgIds?.getOrNull(i) ?: UUID.randomUUID().toString(), "text", t, myName(), now()) }
-        return wireGson.fromJson(String(rpc.call(peer, MsgPaths.BATCH, wireGson.toJson(list).toByteArray()), Charsets.UTF_8), MsgResp::class.java)
+        return wireGson.fromJson(String(rpc.call(peer, paths.batch, wireGson.toJson(list).toByteArray()), Charsets.UTF_8), MsgResp::class.java)
     }
 }

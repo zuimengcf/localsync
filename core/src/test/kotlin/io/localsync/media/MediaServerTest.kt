@@ -187,4 +187,18 @@ class MediaServerTest {
             server.stop()
         }
     }
+
+    @Test
+    fun selfCheckDetectsLiveAndStoppedServer() {
+        val root = tempRoot()
+        writeMedia(root, "a.mp4", 1000)
+        val server = MediaServer(roots = { listOf(MediaServer.Root("sync:1", root)) }, token = { "" }, idleMinutes = { 0 })
+        server.start(0)
+        try {
+            assertTrue("running server must pass selfCheck", server.selfCheck())
+        } finally {
+            server.stop()
+        }
+        assertTrue("stopped server must fail selfCheck", !server.selfCheck())
+    }
 }

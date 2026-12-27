@@ -30,6 +30,32 @@ object SyncPaths {
     val CAPS = listOf(CAP_KEEPALIVE, CAP_WINDOW, CAP_ACL, CAP_RELPATH, CAP_BLOCKHASH, CAP_RESUMECHECK, CAP_MSGACK, CAP_GZIP)
 }
 
+/**
+ * Route table bound to one [KernelProfile]. Every path is prefixed with the
+ * profile's appId, so requests from another application never resolve.
+ */
+class KernelPaths(val profile: KernelProfile) {
+    val prefix: String = profile.pathPrefix
+    val info: String = "$prefix/info"
+    val hello: String = "$prefix/hello"
+    val pull: String = "$prefix/pull"
+    val push: String = "$prefix/push"
+    val needs: String = "$prefix/files/needs"
+    val block: String = "$prefix/files/block"
+    val put: String = "$prefix/files/put"
+    val prepare: String = "$prefix/send/prepare"
+    val chunk: String = "$prefix/send/chunk"
+    val msg: String = "$prefix/send/msg"
+    val batch: String = "$prefix/send/batch"
+    val avatar: String = "$prefix/avatar"
+    val pairStart: String = "$prefix/pair/start"
+    val pairReveal: String = "$prefix/pair/reveal"
+
+    companion object {
+        val DEFAULT = KernelPaths(KernelProfile.LOCALSYNC)
+    }
+}
+
 data class HelloReq(
     val protocol: Int = SyncPaths.PROTOCOL,
     val deviceId: String = "",
@@ -38,7 +64,8 @@ data class HelloReq(
     val acks: Map<String, Map<String, Long>> = emptyMap(),
     val caps: List<String> = emptyList(),
     val avatar: String = "",
-    val folders: List<String> = emptyList()
+    val folders: List<String> = emptyList(),
+    val appId: String = KernelProfile.LOCALSYNC_ID
 )
 
 data class HelloResp(
@@ -50,7 +77,8 @@ data class HelloResp(
     val caps: List<String> = emptyList(),
     val denied: List<String> = emptyList(),
     val avatar: String = "",
-    val folders: List<String> = emptyList()
+    val folders: List<String> = emptyList(),
+    val appId: String = KernelProfile.LOCALSYNC_ID
 )
 
 data class PullReq(val vv: Map<String, Long> = emptyMap(), val limit: Int = 300)
@@ -75,7 +103,8 @@ data class DeviceInfo(
     val port: Int = 0,
     val protocol: Int = SyncPaths.PROTOCOL,
     val caps: List<String> = emptyList(),
-    val avatar: String = ""
+    val avatar: String = "",
+    val appId: String = KernelProfile.LOCALSYNC_ID
 )
 
 object Frames {
@@ -99,12 +128,14 @@ class SyncService(
     private val onPeerSeen: (deviceId: String, deviceName: String) -> Unit = { _, _ -> },
     private val beforeHello: () -> Unit = { engine.scan() },
     private val avatar: () -> String = { "" },
-    private val onPeerFolders: ((peerId: String, missing: List<String>) -> Unit)? = null
+    private val onPeerFolders: ((peerId: String, missing: List<String>) -> Unit)? = null,
+    private val paths: KernelPaths = KernelPaths.DEFAULT
 ) {
     fun install(rpc: RpcServer) {
-        rpc.secureRoute(SyncPaths.HELLO) { ctx, body ->
+        rpc.secureRoute(paths.hello) { ctx, body ->
             val req = wireGson.fromJson(String(body, Charsets.UTF_8), HelloReq::class.java)
             if (req.protocol != SyncPaths.PROTOCOL) throw RpcException(409, "protocol mismatch: ${req.protocol}")
+            if (req.appId != paths.profile.appId) throw RpcException(403, "wrong app: ${req.appId}")
             if (req.deviceId != ctx.peerId) throw RpcException(400, "deviceId mismatch")
             if (req.deviceId == engine.deviceId) throw RpcException(409, "same device")
             onPeerSeen(req.deviceId, req.deviceName)
@@ -118,24 +149,24 @@ class SyncService(
                 runCatching { onPeerFolders?.invoke(ctx.peerId, req.folders.filter { it !in mine }) }
             }
             json(HelloResp(SyncPaths.PROTOCOL, engine.deviceId, engine.deviceName, engine.versionVector(), engine.ackGossip(),
-                SyncPaths.CAPS, denied, avatar(), shared))
+                SyncPaths.CAPS, denied, avatar(), shared, paths.profile.appId))
         }
-        rpc.secureRoute(SyncPaths.PULL) { ctx, body ->
+        rpc.secureRoute(paths.pull) { ctx, body ->
             val req = wireGson.fromJson(String(body, Charsets.UTF_8), PullReq::class.java)
             engine.recordPeerAck(ctx.peerId, req.vv)
             val page = engine.opsFor(req.vv, req.limit.coerceIn(1, 2000))
             json(PullResp(page.ops, page.hasMore, page.vv))
         }
-        rpc.secureRoute(SyncPaths.PUSH) { _, body ->
+        rpc.secureRoute(paths.push) { _, body ->
             val req = wireGson.fromJson(String(body, Charsets.UTF_8), PushReq::class.java)
             val r = engine.applyRemote(req.ops)
             json(PushResp(r.applied, engine.versionVector()))
         }
-        rpc.secureRoute(SyncPaths.NEEDS) { ctx, body ->
+        rpc.secureRoute(paths.needs) { ctx, body ->
             val req = wireGson.fromJson(String(body, Charsets.UTF_8), NeedsReq::class.java)
             json(NeedsResp(folders().values.filter { it.allows(ctx.peerId) }.flatMap { it.needs(req.limit) }.take(req.limit)))
         }
-        rpc.secureRoute(SyncPaths.BLOCK) { ctx, body ->
+        rpc.secureRoute(paths.block) { ctx, body ->
             val req = wireGson.fromJson(String(body, Charsets.UTF_8), BlockReq::class.java)
             val f = folders()[req.folder] ?: throw RpcException(404, "no folder ${req.folder}")
             if (!f.allows(ctx.peerId)) throw RpcException(403, "folder ${req.folder} not shared with you")
@@ -143,7 +174,7 @@ class SyncService(
                 ?: (if (req.blockHash.isNotEmpty()) f.getBlockByHash(req.blockHash, req.len) else null)
                 ?: throw RpcException(404, "block not available")
         }
-        rpc.secureRoute(SyncPaths.PUT) { ctx, body ->
+        rpc.secureRoute(paths.put) { ctx, body ->
             val (h, data) = Frames.unpack(body, PutHeader::class.java)
             val f = folders()[h.folder] ?: throw RpcException(404, "no folder ${h.folder}")
             if (!f.allows(ctx.peerId)) throw RpcException(403, "folder ${h.folder} not shared with you")
@@ -171,7 +202,8 @@ class SyncSession(
     private val adaptive: () -> Boolean = { true },
     private val avatarSource: () -> String = { "" },
     private val onPeerAvatar: ((peerId: String, avatar: String) -> Unit)? = null,
-    private val syncBudgetMs: () -> Long = { 120_000L }
+    private val syncBudgetMs: () -> Long = { 120_000L },
+    private val paths: KernelPaths = KernelPaths.DEFAULT
 ) {
     data class Report(
         val peerId: String,
@@ -198,10 +230,12 @@ class SyncSession(
     )
 
     fun hello(peer: PeerAddr): HelloResp {
-        val resp: HelloResp = call(peer, SyncPaths.HELLO,
+        val resp: HelloResp = call(peer, paths.hello,
             HelloReq(SyncPaths.PROTOCOL, engine.deviceId, engine.deviceName, engine.versionVector(), engine.ackGossip(),
-                SyncPaths.CAPS, avatarSource(), folders().filter { it.value.allows(peer.deviceId) }.keys.sorted()))
+                SyncPaths.CAPS, avatarSource(), folders().filter { it.value.allows(peer.deviceId) }.keys.sorted(),
+                paths.profile.appId))
         if (resp.protocol != SyncPaths.PROTOCOL) throw RpcException(409, "protocol mismatch: ${resp.protocol}")
+        if (resp.appId != paths.profile.appId) throw RpcException(403, "wrong app: ${resp.appId}")
         if (resp.deviceId != peer.deviceId) throw RpcException(409, "peer id mismatch")
         engine.recordPeerAck(resp.deviceId, resp.vv)
         engine.mergeAckGossip(resp.acks)
@@ -219,7 +253,7 @@ class SyncSession(
         var guard = 0
         while (true) {
             if (System.currentTimeMillis() > deadline) return report.budgetExceeded()
-            val page: PullResp = call(peer, SyncPaths.PULL, PullReq(engine.versionVector(), pageSize))
+            val page: PullResp = call(peer, paths.pull, PullReq(engine.versionVector(), pageSize))
             report.pulled += engine.applyRemote(page.ops).applied
             noteFileEvents(report, page.ops, "down")
             if (!page.hasMore) break
@@ -230,7 +264,7 @@ class SyncSession(
         while (true) {
             if (System.currentTimeMillis() > deadline) return report.budgetExceeded()
             val page = engine.opsFor(remoteVv, pageSize)
-            val resp: PushResp = call(peer, SyncPaths.PUSH, PushReq(page.ops, !page.hasMore))
+            val resp: PushResp = call(peer, paths.push, PushReq(page.ops, !page.hasMore))
             report.pushed += resp.applied
             noteFileEvents(report, page.ops, "up")
             engine.recordPeerAck(peer.deviceId, resp.vv)
@@ -311,7 +345,7 @@ class SyncSession(
                 val fk = j.folder + "/" + j.path
                 if (fk in skip) return@run Unit
                 val data = try {
-                    rpc.call(peer, SyncPaths.BLOCK, json(BlockReq(j.folder, j.path, j.hash, j.index, j.blockHash, j.len)))
+                    rpc.call(peer, paths.block, json(BlockReq(j.folder, j.path, j.hash, j.index, j.blockHash, j.len)))
                 } catch (e: RpcException) {
                     if (e.code == 404) { skip += fk; return@run Unit }
                     if (e.code == 403) { skip += fk; report.skippedFolders += j.folder; return@run Unit }
@@ -330,7 +364,7 @@ class SyncSession(
     }
 
     private fun pushBlocks(peer: PeerAddr, report: Report, local: Map<String, FolderCollection>, deadline: Long = Long.MAX_VALUE) {
-        val needs: NeedsResp = call(peer, SyncPaths.NEEDS, NeedsReq())
+        val needs: NeedsResp = call(peer, paths.needs, NeedsReq())
         val jobs = ArrayList<BlockJob>()
         for (need in needs.needs) {
             val f = local[need.folder] ?: continue
@@ -369,7 +403,7 @@ class SyncSession(
     }
 
     private fun callFramed(peer: PeerAddr, h: PutHeader, data: ByteArray): PutResp {
-        val out = rpc.call(peer, SyncPaths.PUT, Frames.pack(h, data))
+        val out = rpc.call(peer, paths.put, Frames.pack(h, data))
         return wireGson.fromJson(String(out, Charsets.UTF_8), PutResp::class.java)
     }
 

@@ -90,10 +90,33 @@ class MediaServer(
         lastHit = System.currentTimeMillis()
         reaper = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "localsync-media-idle").apply { isDaemon = true }
-        }.also { it.scheduleWithFixedDelay({ checkIdle() }, 15, 15, TimeUnit.SECONDS) }
+        }.also { it.scheduleWithFixedDelay({ runCatching { checkHealth() }; runCatching { checkIdle() } }, 15, 15, TimeUnit.SECONDS) }
+        acceptorGeneration++
+        startAcceptor(ss, acceptorGeneration)
+    }
+
+    @Volatile
+    private var acceptorGeneration: Int = 0
+
+    /**
+     * Runs the accept loop for one server socket.
+     *
+     * A transient accept failure must not kill the loop: previously any exception
+     * exited silently while [running] stayed true and the socket stayed bound, which
+     * left the UI reporting "running" and the URL copyable but no request answered.
+     */
+    private fun startAcceptor(ss: ServerSocket, generation: Int) {
         Thread({
-            while (running.get()) {
-                val s = try { ss.accept() } catch (e: Exception) { break }
+            while (running.get() && generation == acceptorGeneration) {
+                val s = try {
+                    ss.accept()
+                } catch (e: Exception) {
+                    if (!running.get() || ss.isClosed) break
+                    // Transient error (fd pressure, EMFILE, interrupted select): back off and retry.
+                    logger("media accept failed, retrying", e)
+                    try { Thread.sleep(50) } catch (ie: InterruptedException) { break }
+                    continue
+                }
                 try {
                     pool?.execute { serve(s) }
                 } catch (e: Exception) {
@@ -103,8 +126,59 @@ class MediaServer(
         }, "localsync-media-accept").apply { isDaemon = true }.start()
     }
 
+    /**
+     * Watchdog: if the accept thread is gone (or the socket was closed behind our
+     * back) while the server still claims to be running, start a fresh acceptor or
+     * report death so callers can restart the service.
+     */
+    private fun checkHealth() {
+        if (!running.get()) return
+        val ss = server ?: return
+        if (ss.isClosed) {
+            logger("media server socket closed unexpectedly, stopping", null)
+            runCatching { stop() }
+            return
+        }
+        val alive = acceptThreadAlive()
+        if (!alive) {
+            logger("media accept loop died, restarting acceptor", null)
+            acceptorGeneration++
+            startAcceptor(ss, acceptorGeneration)
+        }
+    }
+
+    @Volatile
+    private var lastAcceptPing: Long = 0
+
+    private fun acceptThreadAlive(): Boolean =
+        Thread.getAllStackTraces().keys.any { it.name == "localsync-media-accept" && it.isAlive }
+
+    /**
+     * Cheap loopback probe used by callers to detect a frozen server.
+     * Returns true when the listener answers an HTTP request within [timeoutMs].
+     */
+    fun selfCheck(timeoutMs: Int = 1_500): Boolean {
+        if (!running.get()) return false
+        val p = port
+        if (p <= 0) return false
+        return try {
+            java.net.Socket().use { sock ->
+                sock.connect(InetSocketAddress("127.0.0.1", p), timeoutMs)
+                sock.soTimeout = timeoutMs
+                val out = sock.getOutputStream()
+                out.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+                val r = sock.getInputStream().read()
+                r >= 0
+            }
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     @Synchronized
     fun stop() {
+        acceptorGeneration++
         running.set(false)
         runCatching { server?.close() }
         server = null

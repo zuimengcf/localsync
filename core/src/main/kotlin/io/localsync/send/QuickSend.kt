@@ -1,4 +1,5 @@
 package io.localsync.send
+import io.localsync.net.KernelPaths
 
 import io.localsync.crypto.Bytes
 import io.localsync.crypto.DeviceIdentity
@@ -69,7 +70,8 @@ class QuickSendReceiver(
     private val offerTtlMs: Long = 60_000,
     private val window: () -> Int = { RECV_WINDOW },
     private val quota: () -> QuickSendQuota = { QuickSendQuota() },
-    private val onProgress: (String, String, Int, Int, Long, Long) -> Unit = { _, _, _, _, _, _ -> }
+    private val onProgress: (String, String, Int, Int, Long, Long) -> Unit = { _, _, _, _, _, _ -> },
+    private val paths: KernelPaths = KernelPaths.DEFAULT
 ) {
     private class Session(
         val sender: String, val senderName: String, val kind: String,
@@ -93,7 +95,7 @@ class QuickSendReceiver(
     private val sessionIds = java.util.Collections.synchronizedMap(HashMap<Session, String>())
 
     fun install(rpc: RpcServer) {
-        rpc.secureRoute(QuickSendPaths.PREPARE, quickSend = true) { ctx, body ->
+        rpc.secureRoute(paths.prepare, quickSend = true) { ctx, body ->
             val req = wireGson.fromJson(String(body, Charsets.UTF_8), PrepareReq::class.java)
             if (req.files.isEmpty() || req.files.any { !safeName(it.name) || it.size < 0 || it.sha256.length != 64 || !safeRel(it) }) {
                 throw RpcException(400, "bad file list")
@@ -117,7 +119,7 @@ class QuickSendReceiver(
             ask(ctx, req, o) {}
             json(resolve(ctx.peerId, o))
         }
-        rpc.secureRoute(QuickSendPaths.CHUNK, quickSend = true) { ctx, body ->
+        rpc.secureRoute(paths.chunk, quickSend = true) { ctx, body ->
             val (h, data) = Frames.unpack(body, ChunkHeader::class.java)
             val s = sessions[h.session] ?: throw RpcException(404, "no session")
             if (s.sender != ctx.peerId) throw RpcException(403, "not your session")
@@ -348,7 +350,8 @@ class QuickSender(
     private val pollMs: Long = 2_000,
     private val waitMs: Long = 65_000,
     private val window: Int = 4,
-    private val throttle: io.localsync.net.Throttle? = null
+    private val throttle: io.localsync.net.Throttle? = null,
+    private val paths: KernelPaths = KernelPaths.DEFAULT
 ) {
     data class Result(val accepted: Boolean, val sentBytes: Long, val resetFiles: List<Int> = emptyList())
 
@@ -375,7 +378,7 @@ class QuickSender(
         val deadline = System.nanoTime() + waitMs * 1_000_000
         var prep: PrepareResp
         while (true) {
-            prep = wireGson.fromJson(String(call(QuickSendPaths.PREPARE, req), Charsets.UTF_8), PrepareResp::class.java)
+            prep = wireGson.fromJson(String(call(paths.prepare, req), Charsets.UTF_8), PrepareResp::class.java)
             if (!prep.pending) break
             if (System.nanoTime() > deadline) return Result(false, 0)
             Thread.sleep(pollMs)
@@ -417,7 +420,7 @@ class QuickSender(
                 synchronized(r) { r.seek(j.offset); r.readFully(buf) }
             }
             throttle?.acquire(j.len)
-            val resp = wireGson.fromJson(String(call(QuickSendPaths.CHUNK,
+            val resp = wireGson.fromJson(String(call(paths.chunk,
                 Frames.pack(ChunkHeader(prep.session, j.file, j.offset, j.reset), buf)), Charsets.UTF_8), ChunkResp::class.java)
             progress(sent.addAndGet(j.len.toLong()), total)
             runCatching { fileProgress(j.file, perFile.addAndGet(j.file, j.len.toLong())) }

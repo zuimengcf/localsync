@@ -168,9 +168,10 @@ object Compression {
     const val MIN_SIZE = 512
     const val MAX_PLAIN = 64 * 1024 * 1024
 
-    val BINARY_PATHS = setOf("/localsync/files/block", "/localsync/files/put", "/localsync/send/chunk")
+    /** Route suffixes that carry binary frames and must not be gzip-compressed. */
+    val BINARY_SUFFIXES = listOf("/files/block", "/files/put", "/send/chunk")
 
-    fun compressible(path: String): Boolean = path !in BINARY_PATHS
+    fun compressible(path: String): Boolean = BINARY_SUFFIXES.none { path.endsWith(it) }
 
     fun accepts(ae: String?): Boolean = ae?.split(',')?.any { it.trim().equals(GZIP, true) } == true
 

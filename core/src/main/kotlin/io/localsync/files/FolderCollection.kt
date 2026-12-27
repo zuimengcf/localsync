@@ -148,7 +148,8 @@ data class FolderSpec(
     val allowedPeers: Set<String>? = null,
     val uri: String? = null,
     val filters: List<String> = emptyList(),
-    val maxFileSize: Long? = null
+    val maxFileSize: Long? = null,
+    val metaDir: String = IgnoreRules.META_DIR
 ) {
     val collectionName get() = "folder:$id"
 }
@@ -194,10 +195,10 @@ class FolderCollection(
 
     private val metaPrefix get() = "fidx|${spec.id}|"
 
-    private val pendingStore = PendingStore(root, logger)
+    private val pendingStore = PendingStore(root, logger, now, spec.metaDir)
     private var unflushed = 0
 
-    private val scanCache = ScanCache(File(File(root, IgnoreRules.META_DIR), ScanCache.FILE), logger, now)
+    private val scanCache = ScanCache(File(File(root, spec.metaDir), ScanCache.FILE), logger, now)
 
     @Volatile
     private var lastRules: IgnoreRules? = null
@@ -211,7 +212,7 @@ class FolderCollection(
             pending.clear(); pendingAt.clear(); verified.clear()
             cache.clear(); cacheLoaded = false
             scanCache.invalidate()
-            val meta = File(root, IgnoreRules.META_DIR)
+            val meta = File(root, spec.metaDir)
             File(meta, PendingStore.FILE).delete()
             File(meta, "$PendingStore.FILE.tmp").delete()
             File(meta, ScanCache.FILE).delete()
@@ -240,6 +241,7 @@ class FolderCollection(
             if (tmp.isFile && tmp.length() == item.content.s) verified[tmp.name] = item.verified.toMutableSet()
         }
         if (dropped > 0) flushPending()
+        runCatching { sweepTemps() }
     }
 
     private fun isOrphan(path: String, target: File, want: FileContent): Boolean {
@@ -334,7 +336,7 @@ class FolderCollection(
         return (if (f.isFile) runCatching { f.readLines() }.getOrDefault(emptyList()) else emptyList()) + spec.ignore + filters
     }
 
-    private fun rules(): IgnoreRules = IgnoreRules(ruleLines())
+    private fun rules(): IgnoreRules = IgnoreRules(ruleLines(), spec.metaDir)
 
     private fun tooBig(size: Long): Boolean = maxFileSize?.let { size > it } ?: false
 
@@ -364,7 +366,7 @@ class FolderCollection(
 
     private fun walk(): Map<String, File> {
         val lines = ruleLines()
-        val r = IgnoreRules(lines)
+        val r = IgnoreRules(lines, spec.metaDir)
         lastRules = r
         val pass = scanCache.begin(lines)
         val out = HashMap<String, File>()
@@ -496,6 +498,7 @@ class FolderCollection(
         }
         target.setLastModified(want.m)
         verified.remove(tmp.name)
+        dropTempsFor(target)
         putCache(key, Entry(target.length(), target.lastModified(), want))
         removePending(key)
         true
@@ -505,13 +508,52 @@ class FolderCollection(
         removePending(key)
         if (!validKey(key)) return
         val f = runCatching { realFileOf(key) }.getOrElse { logger("delete $key refused: ${it.message}", null); return }
-        if (!f.isFile) { putCache(key, null); return }
-        val e = cache[key]
-        if (e != null && e.size == f.length() && e.mtime == f.lastModified()) {
-            f.delete()
-            putCache(key, null)
-            pruneEmptyDirs(f.parentFile)
+        // The on-disk file may have been touched by another writer (or the cached
+        // size/mtime was stale). A delete request from the sync state wins: always
+        // remove the file so the next scan does not turn it into a resurrect-UPSERT.
+        if (f.isFile) {
+            val e = cache[key]
+            if (e != null && (e.size != f.length() || e.mtime != f.lastModified())) {
+                logger("delete $key despite stale cache (size/mtime changed)", null)
+            }
+            if (!f.delete()) logger("delete $key failed (file busy?)", null)
         }
+        dropTempsFor(f)
+        putCache(key, null)
+        pruneEmptyDirs(f.parentFile)
+    }
+
+    /** Removes temporary assembly files belonging to [target] (same name suffix). */
+    private fun dropTempsFor(target: File) {
+        val suffix = "-" + Bytes.hex(Bytes.sha256(Bytes.utf8(target.name))).take(8)
+        target.parentFile?.listFiles()?.forEach {
+            if (it.isFile && it.name.startsWith(IgnoreRules.TMP_PREFIX) && it.name.endsWith(suffix)) {
+                verified.remove(it.name)
+                it.delete()
+            }
+        }
+    }
+
+    /**
+     * Removes leftover temp files that no pending entry refers to (crashed
+     * assemblies, aborted transfers). Returns how many files were removed.
+     */
+    fun sweepTemps(graceMs: Long = 60_000L): Int {
+        val keep = HashSet<String>()
+        for ((p, c) in pending) {
+            val f = runCatching { fileOf(p) }.getOrNull() ?: continue
+            runCatching { keep += tempFile(f, c).absolutePath }
+        }
+        val cutoff = now() - graceMs
+        var n = 0
+        root.walkTopDown().forEach { f ->
+            if (!f.isFile || !f.name.startsWith(IgnoreRules.TMP_PREFIX)) return@forEach
+            if (f.absolutePath in keep) return@forEach
+            if (f.lastModified() > cutoff) return@forEach
+            verified.remove(f.name)
+            if (f.delete()) n++
+        }
+        return n
     }
 
     private fun pruneEmptyDirs(dir: File?) {

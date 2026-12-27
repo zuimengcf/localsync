@@ -31,6 +31,8 @@ import io.localsync.net.RpcClient
 import io.localsync.net.RpcException
 import io.localsync.net.RpcResponse
 import io.localsync.net.RpcServer
+import io.localsync.net.KernelPaths
+import io.localsync.net.KernelProfile
 import io.localsync.net.SyncPaths
 import io.localsync.net.SyncService
 import io.localsync.net.SyncSession
@@ -69,8 +71,10 @@ class LocalSyncNode(
     groupPassword: String? = null,
     maxForwardDriftMs: Long = 24L * 3600 * 1000,
     beforeHello: (() -> Unit)? = null,
-    val keyProvider: io.localsync.crypto.KeyProvider = io.localsync.crypto.StoreKeyProvider(store)
+    val keyProvider: io.localsync.crypto.KeyProvider = io.localsync.crypto.StoreKeyProvider(store),
+    val profile: KernelProfile = KernelProfile.LOCALSYNC
 ) {
+    val paths = KernelPaths(profile)
     val identity: DeviceIdentity = keyProvider.load()
         ?: DeviceIdentity.generate().also { keyProvider.save(it) }
 
@@ -93,7 +97,7 @@ class LocalSyncNode(
 
     val keyRing = SimpleKeyRing(identity, deviceId, groupPassword)
     private val folders = ConcurrentHashMap<String, FolderCollection>()
-    val rpcServer = RpcServer({ deviceId }, identity, keyRing, now, logger)
+    val rpcServer = RpcServer({ deviceId }, identity, keyRing, now, logger, profile.pathPrefix + "/")
     val rpcClient = RpcClient({ deviceId }, identity, keyRing, transport, now)
     @Volatile
     var blockWindow: Int = 4
@@ -128,10 +132,18 @@ class LocalSyncNode(
 
     val session = SyncSession(engine, rpcClient, { HashMap(folders) }, window = { blockWindow }, throttle = throttle,
         adaptive = { windowAdaptive }, avatarSource = { avatar }, onPeerAvatar = { id, av -> onPeerAvatar?.invoke(id, av) },
-        syncBudgetMs = { syncBudgetMs })
+        syncBudgetMs = { syncBudgetMs }, paths = paths)
     private var http: MiniHttpServer? = null
     var discovery: DiscoveryHub? = null
         private set
+
+    /**
+     * Attaches a caller-built [DiscoveryHub] (for example one fed by a custom
+     * [DiscoverySource]) instead of the one [start] would create from the source list.
+     */
+    fun attachDiscovery(hub: DiscoveryHub) {
+        discovery = hub
+    }
     private var discoverySources: List<DiscoverySource> = emptyList()
 
     @Volatile
@@ -143,7 +155,7 @@ class LocalSyncNode(
         private set
 
     @Volatile
-    var localSendCompat: Boolean = true
+    var localSendCompat: Boolean = profile.localSendCompat
 
     @Volatile
     var localSendDeviceType: String = "mobile"
@@ -196,7 +208,7 @@ class LocalSyncNode(
         loadTrusted().forEach { keyRing.trust(it.deviceId, Bytes.unb64(it.pub)) }
         SyncService(engine, { HashMap(folders) }, beforeHello = beforeHello ?: { engine.scan(); Unit },
             avatar = { avatar },
-            onPeerFolders = { peerId, missing -> onPeerMissingFolders?.invoke(peerId, missing) }).install(rpcServer)
+            onPeerFolders = { peerId, missing -> onPeerMissingFolders?.invoke(peerId, missing) }, paths = paths).install(rpcServer)
         QuickSendReceiver({ inbox }, { offer, answer ->
             val async = onIncomingOfferAsync
             if (async != null) async(offer, answer) else answer(onIncomingOffer(offer))
@@ -210,13 +222,14 @@ class LocalSyncNode(
             }
         }, { id -> trustedPeers().firstOrNull { it.deviceId == id }?.fingerprint }, now,
             window = { receiveWindow }, quota = { quickSendQuota },
-            onProgress = { sKey, sName, total, done, bytes, totBytes -> onReceiveProgress?.invoke(sKey, sName, total, done, bytes, totBytes) }).install(rpcServer)
+            onProgress = { sKey, sName, total, done, bytes, totBytes -> onReceiveProgress?.invoke(sKey, sName, total, done, bytes, totBytes) },
+            paths = paths).install(rpcServer)
         MsgReceiver(onMessage = { m ->
             val n = if (m.senderName.isNotEmpty()) m.senderName else trustedPeers().firstOrNull { it.deviceId == m.senderId }?.name.orEmpty()
             onMessage(m.copy(senderName = n))
-        }, seenBefore = { p, id -> messageSeen(p, id) }, now = now).install(rpcServer)
+        }, seenBefore = { p, id -> messageSeen(p, id) }, now = now, paths = paths).install(rpcServer)
         installPairing()
-        rpcServer.plainRoute(SyncPaths.INFO) { wireGson.toJson(info()).toByteArray() }
+        rpcServer.plainRoute(paths.info) { wireGson.toJson(info()).toByteArray() }
 
         localSendReceiver = LocalSendReceiver(
             alias = { name },
@@ -258,7 +271,7 @@ class LocalSyncNode(
     fun currentConfig() = NodeConfig(windowAdaptive, blockWindow,
         rpcClient.compressionEnabled, quickSendQuota, maxConnections, rateBps)
 
-    fun info() = DeviceInfo(deviceId, name, identity.fingerprint, identity.publicB64, http?.port ?: 0, SyncPaths.PROTOCOL, SyncPaths.CAPS, avatar)
+    fun info() = DeviceInfo(deviceId, name, identity.fingerprint, identity.publicB64, http?.port ?: 0, SyncPaths.PROTOCOL, SyncPaths.CAPS, avatar, profile.appId)
 
     // ------------------------------------------------------------------
     // ------------------------------------------------------------------
@@ -269,8 +282,9 @@ class LocalSyncNode(
     }
 
     fun registerFolder(spec: FolderSpec): FolderCollection {
-        val f = FolderCollection(spec, store, now, logger)
-        folders[spec.id] = f
+        val s = if (spec.metaDir == io.localsync.files.IgnoreRules.META_DIR) spec.copy(metaDir = profile.metaDir) else spec
+        val f = FolderCollection(s, store, now, logger)
+        folders[s.id] = f
         engine.register(f)
         return f
     }
@@ -333,11 +347,11 @@ class LocalSyncNode(
         val src = discoverySources
         if (src.isEmpty() || discovery != null) return
         val h = http ?: return
-        val hub = DiscoveryHub(src, { deviceId }, now = now)
+        val hub = DiscoveryHub(src, { deviceId }, now = now, appId = profile.appId)
         this.discovery = hub
         Thread({
             runCatching {
-                hub.start(Announcement(app = "localsync", deviceId = deviceId, alias = name, fingerprint = identity.fingerprint,
+                hub.start(Announcement(app = profile.appId, deviceId = deviceId, alias = name, fingerprint = identity.fingerprint,
                     pub = identity.publicB64, port = h.port, avatar = avatar,
                     mediaPort = mediaPortProvider(), mediaToken = mediaTokenProvider()))
             }
@@ -348,7 +362,7 @@ class LocalSyncNode(
         val hub = discovery ?: return
         val h = http ?: return
         runCatching {
-            val a = Announcement(app = "localsync", deviceId = deviceId, alias = name,
+            val a = Announcement(app = profile.appId, deviceId = deviceId, alias = name,
                 fingerprint = identity.fingerprint, pub = identity.publicB64, port = h.port, avatar = avatar,
                 mediaPort = mediaPortProvider(), mediaToken = mediaTokenProvider())
             hub.updateSelf(a)
@@ -362,6 +376,7 @@ class LocalSyncNode(
     val port: Int get() = http?.port ?: -1
 
     fun stop() {
+        stopAutoSync()
         discovery?.stop(); discovery = null
         http?.stop(); http = null
     }
@@ -369,17 +384,20 @@ class LocalSyncNode(
     // ------------------------------------------------------------------
     // ------------------------------------------------------------------
 
-    fun fetchInfo(baseUrl: String): DeviceInfo =
-        wireGson.fromJson(String(rpcClient.getPlain(baseUrl, SyncPaths.INFO), Charsets.UTF_8), DeviceInfo::class.java)
+    fun fetchInfo(baseUrl: String): DeviceInfo {
+        val info = wireGson.fromJson(String(rpcClient.getPlain(baseUrl, paths.info), Charsets.UTF_8), DeviceInfo::class.java)
+        if (info.appId != profile.appId) throw RpcException(403, "wrong app: ${info.appId}")
+        return info
+    }
 
     fun startPairing(baseUrl: String): PendingPairing {
         val myNonce = Bytes.rnd(Pairing.NONCE)
         val commit = Pairing.commit(identity.publicEncoded, myNonce)
-        val r1 = wireGson.fromJson(String(rpcClient.postPlain(baseUrl, PAIR_START,
+        val r1 = wireGson.fromJson(String(rpcClient.postPlain(baseUrl, paths.pairStart,
             wireGson.toJson(PairStartReq(deviceId, name, commit)).toByteArray()), Charsets.UTF_8), PairStartResp::class.java)
         val peerPub = Bytes.unb64(r1.pub)
         if (r1.deviceId.isEmpty() || r1.deviceId == deviceId) throw RpcException(409, "bad peer")
-        rpcClient.postPlain(baseUrl, PAIR_REVEAL,
+        rpcClient.postPlain(baseUrl, paths.pairReveal,
             wireGson.toJson(PairRevealReq(deviceId, identity.publicB64, Bytes.b64(myNonce))).toByteArray())
         val code = Pairing.code(identity.publicEncoded, peerPub, myNonce, Bytes.unb64(r1.nonce))
         val p = PendingPairing(r1.deviceId, r1.name, peerPub, code, previousFingerprint = previousFingerprint(r1.deviceId, peerPub))
@@ -448,7 +466,7 @@ class LocalSyncNode(
     fun trustedPeers(): List<TrustedPeer> = loadTrusted()
 
     private fun installPairing() {
-        rpcServer.plainRouteFrom(PAIR_START) { ip, body ->
+        rpcServer.plainRouteFrom(paths.pairStart) { ip, body ->
             val req = wireGson.fromJson(String(body, Charsets.UTF_8), PairStartReq::class.java)
             if (req.deviceId.isEmpty() || req.commit.isEmpty() || req.deviceId == deviceId) throw RpcException(400, "bad pairing request")
             if (req.deviceId.length > 128 || req.name.length > 256) throw RpcException(400, "bad pairing request")
@@ -468,7 +486,7 @@ class LocalSyncNode(
             pendingNames[req.deviceId] = req.name
             wireGson.toJson(PairStartResp(deviceId, name, identity.publicB64, Bytes.b64(nonce))).toByteArray()
         }
-        rpcServer.plainRouteFrom(PAIR_REVEAL) { ip, body ->
+        rpcServer.plainRouteFrom(paths.pairReveal) { ip, body ->
             val req = wireGson.fromJson(String(body, Charsets.UTF_8), PairRevealReq::class.java)
             val lockKey = "$ip|${req.deviceId}"
             if (pairFailures.isLocked(lockKey)) throw RpcException(403, "too many failed pairing attempts, locked")
@@ -518,6 +536,74 @@ class LocalSyncNode(
 
     fun syncWith(peer: PeerAddr, scan: Boolean = true): SyncSession.Report = session.sync(peer, scan)
 
+    // ------------------------------------------------------------------
+    // Zero-configuration folder sync
+    // ------------------------------------------------------------------
+
+    /**
+     * Registers a folder to sync, creating it when missing.
+     *
+     * With the defaults this is a folder named `localsync`, so two hosts that both call
+     * `syncFolder(myRoot)` exchange that folder's content with no other setup.
+     */
+    fun syncFolder(
+        root: File,
+        id: String = DEFAULT_FOLDER_ID,
+        ignore: List<String> = emptyList()
+    ): FolderCollection {
+        if (!root.exists()) root.mkdirs()
+        return registerFolder(FolderSpec(id = id, root = root, ignore = ignore))
+    }
+
+    /** Called after every successful automatic sync pass. */
+    @Volatile
+    var onSyncDone: ((peerId: String, report: SyncSession.Report) -> Unit)? = null
+
+    /**
+     * One sync pass over every trusted peer that is currently visible: rescans the local
+     * folders, then syncs with each of them. Returns how many peers were synced.
+     */
+    fun syncOnce(): Int {
+        val trusted = trustedPeers().map { it.deviceId }.toSet()
+        if (trusted.isEmpty()) return 0
+        runCatching { engine.scan() }
+        var n = 0
+        for (d in discovery?.devices().orEmpty()) {
+            if (d.deviceId !in trusted) continue
+            runCatching { syncWith(PeerAddr(d.baseUrl, d.deviceId)) }
+                .onSuccess { n++; onSyncDone?.invoke(d.deviceId, it) }
+                .onFailure { logger("sync with ${d.alias} failed", it) }
+        }
+        return n
+    }
+
+    private var autoSyncExec: java.util.concurrent.ScheduledExecutorService? = null
+    @Volatile private var autoSyncTask: java.util.concurrent.ScheduledFuture<*>? = null
+
+    /**
+     * Repeats [syncOnce] every [intervalMs] on a daemon thread. No-op when already running.
+     * Pairing stays a deliberate user action (the 6-digit code check); after that everything
+     * is automatic. Stopped by [stopAutoSync] and by [stop].
+     */
+    fun startAutoSync(intervalMs: Long = 20_000L) {
+        if (autoSyncTask != null) return
+        val ex = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "localsync-autosync").apply { isDaemon = true }
+        }
+        autoSyncExec = ex
+        autoSyncTask = ex.scheduleWithFixedDelay(
+            { runCatching { syncOnce() }.onFailure { logger("auto sync failed", it) } },
+            intervalMs, intervalMs, java.util.concurrent.TimeUnit.MILLISECONDS
+        )
+    }
+
+    fun stopAutoSync() {
+        autoSyncTask?.cancel(false)
+        autoSyncTask = null
+        autoSyncExec?.shutdownNow()
+        autoSyncExec = null
+    }
+
     fun syncAll(): List<Pair<String, Result<SyncSession.Report>>> {
         val trusted = trustedPeers().map { it.deviceId }.toSet()
         val found = discovery?.devices().orEmpty().filter { it.deviceId in trusted }
@@ -532,7 +618,7 @@ class LocalSyncNode(
     ): QuickSender.Result {
         val paired = keyRing.kidFor(peer.deviceId) != null
         val pub = if (paired) null else (peerPub ?: fetchInfo(peer.baseUrl).pub).let { Bytes.unb64(it) }
-        return QuickSender(rpcClient, { name }, pollMs = quickSendPollMs, window = quickSendWindow, throttle = throttle)
+        return QuickSender(rpcClient, { name }, pollMs = quickSendPollMs, window = quickSendWindow, throttle = throttle, paths = paths)
             .send(peer, pub, files, progress, relPaths = relPaths, fileProgress = fileProgress)
     }
 
@@ -544,7 +630,7 @@ class LocalSyncNode(
     ): TextResult {
         val paired = keyRing.kidFor(peer.deviceId) != null
         if (paired && text.toByteArray(Charsets.UTF_8).size <= MsgPaths.MAX_TEXT) {
-            val r = MsgSender(rpcClient, { name }, now).send(peer, text, type, msgId)
+            val r = MsgSender(rpcClient, { name }, now, paths).send(peer, text, type, msgId)
             return TextResult(r.ok, false, msgId, r.dup, r.deliveredAt)
         }
         val f = File(tempDir.apply { mkdirs() }, "lstext-$msgId.txt")
@@ -552,7 +638,7 @@ class LocalSyncNode(
             f.writeText(text)
             val pub = if (paired) null else Bytes.unb64(peerPub ?: fetchInfo(peer.baseUrl).pub)
             val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.ROOT).format(java.util.Date(now()))
-            val r = QuickSender(rpcClient, { name }, pollMs = quickSendPollMs, window = quickSendWindow, throttle = throttle)
+            val r = QuickSender(rpcClient, { name }, pollMs = quickSendPollMs, window = quickSendWindow, throttle = throttle, paths = paths)
                 .send(peer, pub, listOf(f), kind = "text", names = listOf("text-$stamp.txt"))
             return TextResult(r.accepted, true, msgId)
         } finally {
@@ -581,6 +667,8 @@ class LocalSyncNode(
         const val META_PRIV = "identity.priv"
         const val META_PUB = "identity.pub"
         const val META_PEER = "peer|"
+        /** Id of the folder used by [syncFolder] when the caller does not name one. */
+        const val DEFAULT_FOLDER_ID = "localsync"
         const val PAIR_START = "/localsync/pair/start"
         const val PAIR_REVEAL = "/localsync/pair/reveal"
         const val PAIR_TTL = 5 * 60_000L

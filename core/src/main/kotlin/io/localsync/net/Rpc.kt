@@ -69,7 +69,8 @@ class RpcServer(
     private val identity: DeviceIdentity,
     private val keyRing: KeyRing,
     private val now: () -> Long = System::currentTimeMillis,
-    private val logger: (String, Throwable?) -> Unit = { _, _ -> }
+    private val logger: (String, Throwable?) -> Unit = { _, _ -> },
+    val pathPrefix: String = "/$DEFAULT_APP_ID/"
 ) {
     private val replay = ReplayCache()
     private val plain = HashMap<String, (String, ByteArray) -> ByteArray>()
@@ -91,7 +92,7 @@ class RpcServer(
         if (maxBody < Int.MAX_VALUE) bodyLimits[path] = maxBody else bodyLimits.remove(path)
     }
 
-    fun canHandle(path: String) = path.startsWith(PREFIX)
+    fun canHandle(path: String) = path.startsWith(pathPrefix)
 
     fun handle(method: String, path: String, body: ByteArray): RpcResponse = handle(method, path, body, "")
 
@@ -149,6 +150,7 @@ class RpcServer(
         RpcResponse(code, Bytes.utf8(wireGson.toJson(ErrorBody(msg ?: "", now()))), JSON)
 
     companion object {
+        const val DEFAULT_APP_ID = "localsync"
         const val PREFIX = "/localsync/"
         const val JSON = "application/json; charset=utf-8"
 

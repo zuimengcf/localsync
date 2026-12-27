@@ -84,7 +84,8 @@ class DiscoveryHub(
     private val sources: List<DiscoverySource>,
     private val selfId: () -> String,
     private val ttlMs: Long = 90_000,
-    private val now: () -> Long = System::currentTimeMillis
+    private val now: () -> Long = System::currentTimeMillis,
+    private val appId: String = "localsync"
 ) {
     private val devices = ConcurrentHashMap<String, DiscoveredDevice>()
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<(List<DiscoveredDevice>) -> Unit>()
@@ -107,6 +108,10 @@ class DiscoveryHub(
 
     fun found(d: DiscoveredDevice) {
         if (d.deviceId == selfId() || d.deviceId.isEmpty()) return
+        // Defence in depth: peers from another appId namespace never enter the list.
+        // LocalSend compatibility belongs to the default localsync namespace only.
+        val allowed = d.app == appId || (appId == "localsync" && d.isLocalSend)
+        if (!allowed) return
         val old = devices[d.deviceId]
         val merged = when {
             old == null -> d
@@ -178,7 +183,9 @@ class MulticastDiscovery(
                     val a = wireGson.fromJson(String(p.data, 0, p.length, Charsets.UTF_8), Announcement::class.java)
                     if (a.deviceId == this.self?.deviceId) continue
                     val app = if (a.app.isEmpty()) "localsend" else a.app
-                    if (app !in setOf("localsync", "localsend")) continue
+                    // Only peers announcing the same appId namespace are visible.
+                    val mine = this.self?.app?.takeIf { it.isNotEmpty() } ?: "localsync"
+                    if (app != mine && !(mine == "localsync" && app == "localsend")) continue
                     onFound(DiscoveredDevice(a.deviceId.ifEmpty { a.fingerprint }, a.alias, a.fingerprint, a.pub,
                         hostOf(p) ?: continue,
                         a.port, now(), "multicast", a.avatar, app,

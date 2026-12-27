@@ -1,6 +1,6 @@
 package io.localsync.files
 
-class IgnoreRules(lines: List<String>) {
+class IgnoreRules(lines: List<String>, private val metaDir: String = META_DIR) {
     private data class Rule(val regex: Regex, val negate: Boolean)
 
     private val rules: List<Rule> = lines.mapNotNull { raw ->
@@ -17,7 +17,7 @@ class IgnoreRules(lines: List<String>) {
     }
 
     fun isIgnored(path: String): Boolean {
-        if (isBuiltin(path)) return true
+        if (isBuiltin(path, metaDir)) return true
         var ignored = false
         for (r in rules) if (r.regex.matches(path)) ignored = !r.negate
         return ignored
@@ -30,10 +30,13 @@ class IgnoreRules(lines: List<String>) {
 
         val EMPTY = IgnoreRules(emptyList())
 
-        fun isBuiltin(path: String): Boolean {
+        fun isBuiltin(path: String, metaDir: String = META_DIR): Boolean {
             val name = path.substringAfterLast('/')
-            return name.startsWith(TMP_PREFIX) || path == META_DIR || path.startsWith("$META_DIR/")
+            return name.startsWith(TMP_PREFIX) || path == metaDir || path.startsWith("$metaDir/")
         }
+
+        /** Built-in ignore rules for a single metadata directory name. */
+        fun isBuiltinMeta(name: String, metaDir: String): Boolean = name == metaDir
 
         private fun glob(p: String): String {
             val sb = StringBuilder()

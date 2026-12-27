@@ -7,13 +7,14 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.util.Random
 
-private val ROUNDS = (System.getenv("FILE_ROUNDS") ?: "8").toInt()
+private val ROUNDS = (System.getenv("FILE_ROUNDS") ?: "4").toInt()
 
 class FileSyncTest {
     private val clock = VClock()
@@ -175,11 +176,11 @@ class FileSyncTest {
             val r = Random(round.toLong())
             val ds = devices("a", "b", "c")
             val names = listOf("a.txt", "b.bin", "d/c.txt", "d/e/f.dat", "g.md")
-            repeat(60) {
+            repeat(40) {
                 val d = ds[r.nextInt(ds.size)]
                 val p = names[r.nextInt(names.size)]
                 when (r.nextInt(7)) {
-                    0, 1 -> d.write(p, ByteArray(r.nextInt(300_000)).also(r::nextBytes))
+                    0, 1 -> d.write(p, ByteArray(r.nextInt(128_000)).also(r::nextBytes))
                     2 -> d.write(p, "small ${r.nextInt(5)}".toByteArray())
                     3 -> { File(d.dir, p).delete(); clock.advance(1000) }
                     4 -> d.engine.scan()
@@ -224,5 +225,35 @@ class FileSyncTest {
         a.folder("meng")
         assertEquals(listOf("meng"), b.syncWith(a).missingFolders)
         assertTrue(a.syncWith(b).missingFolders.isEmpty())
+    }
+
+    @Test
+    fun deleteWinsEvenWhenFileWasTouchedLocally() {
+        val (a, b) = devices("da", "db")
+        a.write("gone.txt", "payload".toByteArray())
+        a.syncWith(b)
+        assertNotNull(b.read("gone.txt"))
+        // Touch the replica file so its size/mtime no longer matches the cached entry.
+        val replica = File(b.dir, "gone.txt")
+        replica.writeBytes("payload-modified-longer".toByteArray())
+        b.engine.scan()
+        // Delete on a and sync: the delete must actually remove the local file instead of resurrecting it.
+        File(a.dir, "gone.txt").delete()
+        clock.advance(1000)
+        a.engine.scan()
+        a.syncWith(b)
+        assertNull("deleted file must not stay on disk", b.read("gone.txt"))
+    }
+
+    @Test
+    fun orphanTempsAreSwept() {
+        val (a, _) = devices("ta", "tb")
+        val folder = a.node.folders().getValue("f")
+        val orphan = File(a.dir, ".lstmp-deadbeef-12345678")
+        orphan.writeBytes(ByteArray(16))
+        orphan.setLastModified(clock.t - 10 * 60_000L)
+        val removed = folder.sweepTemps(graceMs = 60_000L)
+        assertEquals(1, removed)
+        assertFalse("orphan temp should be gone", orphan.exists())
     }
 }

@@ -15,9 +15,10 @@ import java.io.File
 class PendingStore(
     root: File,
     private val logger: (String, Throwable?) -> Unit = { _, _ -> },
-    private val now: () -> Long = System::currentTimeMillis
+    private val now: () -> Long = System::currentTimeMillis,
+    metaDir: String = IgnoreRules.META_DIR
 ) {
-    val file = File(File(root, IgnoreRules.META_DIR), FILE)
+    val file = File(File(root, metaDir), FILE)
 
     data class Item(val content: FileContent, val verified: Set<Int>, val at: Long = 0)
 
